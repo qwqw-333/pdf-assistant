@@ -1,0 +1,4 @@
+{
+  "build": { "features": ["bundled-engine"] },
+  "bundle": { "externalBin": ["binaries/pdf-worker"] }
+}
