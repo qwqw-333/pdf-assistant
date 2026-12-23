@@ -1,10 +1,59 @@
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::Mutex,
 };
-use tauri::Manager;
+use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
+
+#[derive(Default)]
+struct PendingDrop {
+    id: u64,
+    files: Vec<PathBuf>,
+}
+
+fn handle_drop(window: &tauri::Window, event: &WindowEvent) {
+    let WindowEvent::DragDrop(event) = event else {
+        return;
+    };
+    let (position, id) = match event {
+        DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+            (position, None)
+        }
+        DragDropEvent::Drop { paths, position } => {
+            let state = window.state::<Mutex<PendingDrop>>();
+            let Ok(mut pending) = state.lock() else {
+                return;
+            };
+            pending.id += 1;
+            pending.files = paths
+                .iter()
+                .filter(|p| {
+                    p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                        && p.is_file()
+                })
+                .cloned()
+                .collect();
+            (position, Some(pending.id))
+        }
+        _ => {
+            let _ = window.emit("pdf-drag", json!({"leave":true}));
+            return;
+        }
+    };
+    // Wry's WKWebView backend reports Cocoa points, WebView2 reports physical pixels.
+    let scale = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        window.scale_factor().unwrap_or(1.0)
+    };
+    let _ = window.emit(
+        "pdf-drag",
+        json!({"x":position.x/scale,"y":position.y/scale,"id":id}),
+    );
+}
 
 struct Engine {
     child: Child,
@@ -67,7 +116,11 @@ impl Engine {
             child,
         })
     }
-    fn call(&mut self, mut message: Value) -> Result<Value, String> {
+    fn call(
+        &mut self,
+        mut message: Value,
+        mut dropped: Option<Vec<PathBuf>>,
+    ) -> Result<Value, String> {
         loop {
             writeln!(self.input.as_mut().expect("active engine"), "{message}")
                 .map_err(|e| e.to_string())?;
@@ -102,6 +155,12 @@ impl Engine {
                 };
                 continue;
             }
+            if kind == "pdf" {
+                if let Some(paths) = dropped.take() {
+                    message = json!({"value":paths});
+                    continue;
+                }
+            }
             let dialog = rfd::FileDialog::new();
             let paths = match kind {
                 "pdf" => dialog
@@ -132,6 +191,20 @@ impl Engine {
 #[tauri::command]
 async fn editor(app: tauri::AppHandle, action: String, payload: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        // The webview can consume a native drop once. Never accept filesystem paths from JS.
+        let dropped = if let Some(id) = payload["dropId"].as_u64() {
+            if action != "open" && action != "insert_pdf" {
+                return Err("Invalid drop action".into());
+            }
+            let pending = app.state::<Mutex<PendingDrop>>();
+            let mut drop = pending.lock().map_err(|_| "Drop unavailable".to_string())?;
+            if id != drop.id || drop.files.is_empty() {
+                return Err("Выберите PDF-файл".into());
+            }
+            Some(std::mem::take(&mut drop.files))
+        } else {
+            None
+        };
         let state = app.state::<Mutex<Option<Engine>>>();
         let mut guard = state.lock().map_err(|_| "Engine unavailable".to_string())?;
         if guard.is_none() {
@@ -140,7 +213,7 @@ async fn editor(app: tauri::AppHandle, action: String, payload: Value) -> Result
         guard
             .as_mut()
             .unwrap()
-            .call(json!({"action":action,"payload":payload}))
+            .call(json!({"action":action,"payload":payload}), dropped)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -156,6 +229,8 @@ fn startup_status(app: tauri::AppHandle, ready: bool) {
 pub fn run() {
     tauri::Builder::default()
         .manage(Mutex::new(None::<Engine>))
+        .manage(Mutex::new(PendingDrop::default()))
+        .on_window_event(handle_drop)
         .invoke_handler(tauri::generate_handler![editor, startup_status])
         .run(tauri::generate_context!())
         .expect("Tauri startup failed");

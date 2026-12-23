@@ -106,7 +106,7 @@ class LocalBackend:
     def close(self):
         for d in self.docs.values():d.close()
         self.docs.clear();self.tmp.cleanup()
-    def state(self):return {"docs":[d.summary() for d in self.docs.values()],"fonts":list(self.fonts),"language":self.lang}
+    def state(self):return {"docs":[d.summary() for d in self.docs.values()],"fonts":list(self.fonts),"language":self.lang,"signature_width":self.cfg.get("signature_width",200)}
     def font(self,name=None,bold=False,italic=False):
         if name in self.fonts:
             f=resolve_font(name,bold,italic)
@@ -231,6 +231,13 @@ class LocalBackend:
             token=uuid4().hex;dest=Path(self.tmp.name)/(token+".png")
             with Image.open(paths[0]) as im:im.convert("RGBA").save(dest)
             return {"token":token,"preview":asset_preview(dest)}
+        if a=="signature_width":
+            width=int(p["width"])
+            if not 40 <= width <= 500:
+                raise ValueError("Invalid signature width")
+            self.cfg["signature_width"]=width
+            self.config.write_text(json.dumps(self.cfg,ensure_ascii=False),encoding="utf-8")
+            return width
         if a=="settings":
             lang=p.get("language","ru")
             if lang not in ("ru","uk","en"):raise ValueError("Unknown language")
@@ -268,10 +275,18 @@ class LocalBackend:
                 if dest in d.source_paths and d.unsaved:raise ValueError("Выберите новое имя; исходные PDF не перезаписываются.")
                 if any(not x.unsaved and x.doc.source==dest for x in self.docs.values() if x is not d):raise ValueError("Этот PDF уже открыт в другой вкладке.")
             d.save(dest);return self.result(d)
-        if a in ("append","merge"):
+        if a=="blank":
+            after=int(p["page"])
+            d.structural(lambda base,out:engine.insert_blank(base,out,after))
+            return self.result(d,focus_page=after+1)
+        if a in ("append","merge","insert_pdf"):
             paths=self.paths("pdf")
             if not paths:return self.result(d,cancelled=True)
-            if a=="append":d.structural(lambda base,out:engine.merge_pdfs([base,*paths],out));return self.result(d)
+            if a in ("append","insert_pdf"):
+                pos=int(p["position"]) if a=="insert_pdf" else len(PdfReader(d.doc.current).pages)
+                d.structural(lambda base,out:engine.merge_pdfs([base,*paths],out,position=pos))
+                d.source_paths.update(Path(x).resolve() for x in paths)
+                return self.result(d,focus_page=pos)
             # New unsaved tab. Existing document's state is not changed by merging.
             seed=Path(self.tmp.name)/(uuid4().hex+".pdf")
             base=d.doc.current
@@ -344,7 +359,7 @@ class LocalBackend:
                 im=im.convert("RGBA");bbox=im.getchannel("A").getbbox()
                 if not bbox:raise ValueError("Пустое изображение.")
                 im=im.crop(bbox);im.save(dest);wh=im.size
-            item=Item.image(i,float(p["x"]),float(p["y"]),dest,wh,w,h);d.replace_item(item);return self.result(d,selected=item.id,item=self.item_info(item))
+            item=Item.image(i,float(p["x"]),float(p["y"]),dest,wh,w,h,self.cfg.get("signature_width",200) if p.get("asset") else None);d.replace_item(item);return self.result(d,selected=item.id,item=self.item_info(item))
         if a=="place_text":
             value=str(p["value"])
             if not value.strip():return self.result(d)

@@ -84,9 +84,9 @@ class Item:
     image_tint: str = ""
 
     @staticmethod
-    def image(page, x,y, asset, image_wh, pw,ph):
+    def image(page, x,y, asset, image_wh, pw,ph, width=None):
         iw,ih=image_wh
-        w=min(120.,pw*.28)
+        w=min(width,pw) if width else min(120.,pw*.28)
         h=w*ih/iw
         box=Box(x-w/2,y-h/2,w,h).fit(pw,ph)
         return Item(uuid4().hex,page,"image",box,asset=str(asset),original_asset=str(asset))

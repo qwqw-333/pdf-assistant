@@ -51,6 +51,16 @@ with tempfile.TemporaryDirectory(prefix="assistant-ui-") as temp:
         app.exit(if ready {0} else {1});''')
     if 'command.env("HOME"' not in s or 'let filename = match kind' not in s or 'report: String' not in s:
         raise RuntimeError("UI test isolation hooks no longer match the application")
+    s=s.replace("    tauri::async_runtime::spawn_blocking(move || {", """    if action=="qa_drop" {
+        let window=app.get_webview_window("main").unwrap().as_ref().window();
+        let event=tauri::DragDropEvent::Drop {
+            paths:vec![std::path::Path::new(env!("QA_ROOT")).join("pages.pdf")],
+            position:tauri::PhysicalPosition::new(payload["x"].as_f64().unwrap(),payload["y"].as_f64().unwrap())
+        };
+        handle_drop(&window,&tauri::WindowEvent::DragDrop(event));
+        return Ok(json!({"ok":true}));
+    }
+    tauri::async_runtime::spawn_blocking(move || {""")
     lib.write_text(s)
     js=Path("src/editor/app.js")
     js.write_text(js.read_text().replace('void native("startup_status",{ready:!!$("#empty-open").textContent && !$("#empty").hidden});','void exercise();').replace('void native("startup_status",{ready:false});','void native("startup_status",{ready:false,report:String(e)});')+"\n"+(root/"scripts/ui/check.js").read_text())

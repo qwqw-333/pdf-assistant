@@ -312,7 +312,7 @@ def fill_text_fields(src, output, values: Mapping[str, str], font_path):
     return dest
 
 
-def merge_pdfs(sources: Iterable, output):
+def merge_pdfs(sources: Iterable, output, *, position=None):
     """Merge full PDFs, separating each source's field names."""
     sources = list(sources)
     if not sources:
@@ -333,7 +333,13 @@ def merge_pdfs(sources: Iterable, output):
                     expected[f"{prefix}.{name}"] = str(field.get("/V", ""))
             reader.add_form_topname(prefix)
         count += len(reader.pages)
-        writer.append(reader, import_outline=True)
+        if num == 1 or position is None:
+            writer.append(reader, import_outline=True)
+        else:
+            if not 0 <= position <= len(writer.pages):
+                raise ValueError("Invalid insertion position")
+            writer.merge(position, reader, import_outline=True)
+            position += len(reader.pages)
     form = _form(writer)
     if form is not None:
         form[N("/NeedAppearances")] = BooleanObject(False)
@@ -577,3 +583,14 @@ def overlay_drafts(src, output, items):
         cv.showPage();cv.save();stream.seek(0)
         page.merge_page(PdfReader(stream).pages[0])
     return _write(writer,output,[src])
+
+def insert_blank(src, output, after):
+    writer = _clone(src)
+    if not 0 <= after < len(writer.pages):
+        raise ValueError("Invalid page")
+    ref = writer.pages[after]
+    w, h = float(ref.cropbox.width), float(ref.cropbox.height)
+    if ref.rotation % 180:
+        w, h = h, w
+    writer.insert_blank_page(width=w, height=h, index=after+1)
+    return _write(writer, output, [src])

@@ -81,3 +81,41 @@ class BackendTests(unittest.TestCase):
         self.call("reorder",doc=id,source=0,target=1,selected=[0])
         after=sorted((x["name"],x["alignment"],x["value"]) for x in engine.inspect_fields(d.doc.current))
         self.assertEqual(before,after)
+
+class SidebarTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.service = LocalBackend(self.root/"prefs")
+        self.addCleanup(self.service.close)
+        self.form = self.root/"form.pdf"
+        make_template(self.form)
+        self.doc = self.service.open_paths([self.form])["active"]
+        self.ws = self.service.docs[self.doc]
+
+    def test_insert_blank_and_form(self):
+        def run(action, **kw):
+            return self.service.dispatch(action,dict(doc=self.doc, **kw))
+        run("blank",page=0)
+        pages=PdfReader(self.ws.doc.current).pages
+        self.assertEqual(pages[1].mediabox,pages[0].mediabox)
+        self.assertFalse(pages[1].extract_text())
+        self.service.dialog=lambda *args:[self.form]
+        run("insert_pdf",position=1)
+        pdf=PdfReader(self.ws.doc.current)
+        self.assertEqual(len(pdf.pages),3)
+        self.assertFalse(pdf.pages[2].extract_text())
+        self.assertEqual(len([v for v in pdf.get_fields().values() if v.get("/FT")=="/Tx"]),2)
+        run("undo")
+        self.assertEqual(self.ws.summary()["count"],2)
+        run("undo")
+        self.assertFalse(self.ws.dirty)
+
+    def test_width_persists(self):
+        self.service.dispatch("signature_width",dict(width=215))
+        other=LocalBackend(self.root/"prefs")
+        self.addCleanup(other.close)
+        self.assertEqual(other.state()["signature_width"],215)
+        with self.assertRaises(ValueError):
+            other.dispatch("signature_width",dict(width=-5))
